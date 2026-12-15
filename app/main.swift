@@ -823,6 +823,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var usedKeynote = false     // Keynote 経由で取り出したか（地色が入っている）
     private var sourceName: String?     // ファイル由来ならその名前（出力名に使う）
     private var sourceDir: URL?         // ファイル由来ならその置き場所
+    private var lastSaved: [URL] = []   // 直前に書き出したファイル（Finder で選んで見せる）
+    private var lastSavedAt = Date.distantPast
     private var pageIndex = 0
     private var saveDir = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask)[0]
 
@@ -882,6 +884,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             .target = self
         editMenu.addItem(withTitle: "保存", action: #selector(saveCurrent), keyEquivalent: "s")
             .target = self
+        let reveal = editMenu.addItem(withTitle: "保存先を Finder で開く",
+                                      action: #selector(revealDestination), keyEquivalent: "r")
+        reveal.keyEquivalentModifierMask = [.command, .shift]
+        reveal.target = self
         editItem.submenu = editMenu
         NSApp.mainMenu = main
     }
@@ -904,6 +910,9 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
         statusLabel.lineBreakMode = .byTruncatingMiddle
         statusLabel.textColor = .secondaryLabelColor
+        // 保存先のパスが長いときは、ボタンを押し出さずに真ん中を省略する
+        dirLabel.lineBreakMode = .byTruncatingMiddle
+        dirLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         settingsButton.target = self
         settingsButton.action = #selector(openAccessibilitySettings)
         settingsButton.isHidden = true
@@ -923,6 +932,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         for f in [marginField, toleranceField, prefixField] { f.target = self; f.action = #selector(optionChanged) }
         let chooseButton = NSButton(title: "変更…", target: self, action: #selector(chooseDir))
+        let revealButton = NSButton(title: "Finder で開く", target: self,
+                                    action: #selector(revealDestination))
+        revealButton.toolTip = "保存先のフォルダを Finder で開きます"
+            + "（保存した直後なら、そのファイルを選んだ状態で開きます）"
         updateDirLabel()
 
         let stack = NSStackView(views: [
@@ -932,7 +945,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             row([NSTextField(labelWithString: "取り出し:"), extractControl, NSView()]),
             row([NSTextField(labelWithString: "背景:"), backgroundControl, NSView()]),
             row([prevButton, pageLabel, nextButton, NSView(), splitCheck]),
-            row([NSTextField(labelWithString: "保存先:"), dirLabel, chooseButton, besideCheck, NSView()]),
+            row([NSTextField(labelWithString: "保存先:"), dirLabel, chooseButton, revealButton, NSView()]),
+            row([besideCheck, NSView()]),
             row([NSTextField(labelWithString: "名前:"), prefixField, autoSaveCheck, NSView(), saveButton]),
             row([statusLabel, settingsButton]),
         ])
@@ -942,7 +956,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         stack.edgeInsets = NSEdgeInsets(top: 16, left: 16, bottom: 16, right: 16)
         stack.translatesAutoresizingMaskIntoConstraints = false
 
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 430),
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 466),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
         window.title = "clip2pdf"
@@ -1188,12 +1202,36 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
             if !quiet { status("保存に失敗しました: \(error.localizedDescription)", warn: true) }
             return saved
         }
+        remember(saved)
         if !quiet {
             status(saved.count == 1
                    ? "保存しました: \(saved[0].path)"
                    : "\(saved.count) 個の PDF を保存しました（\(dir.path)）")
         }
         return saved
+    }
+
+    /// 書き出したファイルを覚えておく。複数ファイルのドロップは入口が分かれて同時に
+    /// 走ることがあるので、続けて保存されたものはひとまとまりとみなして全部選べるようにする。
+    private func remember(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        if Date().timeIntervalSince(lastSavedAt) > 2 { lastSaved = [] }
+        lastSaved.append(contentsOf: urls.filter { !lastSaved.contains($0) })
+        lastSavedAt = Date()
+    }
+
+    /// 保存先を Finder で開く。直前に書き出したファイルがあれば選んだ状態にする。
+    /// 「元ファイルの隣に保存」のときは、いま開けば入る場所（＝元ファイルの場所）を見せる。
+    @objc private func revealDestination() {
+        let existing = lastSaved.filter { FileManager.default.fileExists(atPath: $0.path) }
+        if !existing.isEmpty {
+            NSWorkspace.shared.activateFileViewerSelecting(existing)
+            return
+        }
+        let dir = destinationDir()
+        if !NSWorkspace.shared.open(dir) {
+            status("保存先を開けません: \(dir.path)", warn: true)
+        }
     }
 
     @objc private func chooseDir() {
