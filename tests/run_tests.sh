@@ -311,6 +311,17 @@ clip2pdf_suite() {
         else
           ng ".key の変換に失敗した"
         fi
+        # 開いたままの .key を変換しても閉じないこと。閉じると未保存の編集が消える
+        osascript -e 'tell application "Keynote" to close every document saving no' >/dev/null 2>&1
+        if run_limited 60 osascript -e "tell application \"Keynote\" to open POSIX file \"$W/drop.key\""; then
+          mkdir -p "$W/dropopen"
+          run_limited 120 "$BIN" --convert "$W/drop.key" "$W/dropopen" >/dev/null 2>&1
+          opened=$(osascript -e 'tell application "Keynote" to count documents' 2>/dev/null || echo 0)
+          check "開いている .key を閉じない" test "$opened" -ge 1
+          size_is "開いていても同じ寸法になる" "$W/dropopen/drop-01.pdf" 0 99.84 24.96 4
+        else
+          skip "開いたままの .key を用意できませんでした"
+        fi
       else
         skip ".key の変換用サンプルを作れませんでした"
       fi

@@ -485,6 +485,13 @@ enum KeynoteFile {
     on run argv
     \tset srcPath to item 1 of argv
     \tset dstPath to item 2 of argv
+    \t-- Keynote が返すのは alias を解いた正規のパス。渡されたパスも同じ形に
+    \t-- 揃えておかないと「すでに開いている書類」を見つけられず、利用者が編集中の
+    \t-- 書類を saving no で閉じてしまう。
+    \ttry
+    \t\tset srcPath to POSIX path of ((POSIX file srcPath) as alias)
+    \t\tif srcPath ends with "/" then set srcPath to text 1 thru -2 of srcPath
+    \tend try
     \tset wasRunning to true
     \ttry
     \t\tset wasRunning to (application "Keynote" is running)
@@ -492,14 +499,26 @@ enum KeynoteFile {
     \tif not wasRunning then
     \t\tdo shell script "open -g -a Keynote"
     \tend if
-    \trepeat 150 times
+    \t-- 起動直後はイベントを受け取れないので、応答するまで待つ。止まっていた
+    \t-- Keynote の初回起動は時間がかかり、待ちきれずに次へ進むと -600（アプリ
+    \t-- ケーションは実行されていません）で落ちるため、長めに待ち、途中でもう
+    \t-- 一度起動を促す。
+    \tset ready to false
+    \trepeat with i from 1 to 300
     \t\ttry
     \t\t\ttell application "Keynote" to count documents
+    \t\t\tset ready to true
     \t\t\texit repeat
     \t\ton error
+    \t\t\tif i is 50 then
+    \t\t\t\ttry
+    \t\t\t\t\tdo shell script "open -g -a Keynote"
+    \t\t\t\tend try
+    \t\t\tend if
     \t\t\tdelay 0.2
     \t\tend try
     \tend repeat
+    \tif not ready then error "Keynote を起動できませんでした" number -600
     \t-- 止まっていた Keynote は起動時に空の書類を作る。閉じるときに iCloud の
     \t-- Keynote フォルダへ自動保存されて溜まるので、未保存のものだけ閉じる。
     \tif not wasRunning then my closeUnsaved()
@@ -508,7 +527,12 @@ enum KeynoteFile {
     \t\tset wasOpen to false
     \t\trepeat with d in documents
     \t\t\ttry
-    \t\t\t\tif (POSIX path of (file of d)) is srcPath then
+    \t\t\t\t-- file of d はそのままでは文字列にできない（-1700）。alias を通す。
+    \t\t\t\t-- ここを取り違えると「開いていない」と見なして、利用者が編集中の
+    \t\t\t\t-- 書類を saving no で閉じてしまう。
+    \t\t\t\tset dPath to POSIX path of (file of d as alias)
+    \t\t\t\tif dPath ends with "/" then set dPath to text 1 thru -2 of dPath
+    \t\t\t\tif dPath is srcPath then
     \t\t\t\t\tset theDoc to d
     \t\t\t\t\tset wasOpen to true
     \t\t\t\t\texit repeat
@@ -572,6 +596,10 @@ enum KeynoteFile {
             if msg.contains("-1743") {
                 return .failed("Keynote を操作する許可が必要です"
                     + "（システム設定 > プライバシーとセキュリティ > オートメーション）")
+            }
+            if msg.contains("-600") {
+                return .failed("Keynote を起動できませんでした"
+                    + "（先に Keynote を開いてから、もう一度試してください）")
             }
             return .failed("Keynote での書き出しに失敗しました: \(msg)")
         }
