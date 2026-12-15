@@ -251,18 +251,38 @@ enum Keynote {
     private static let script = """
     on run argv
     	set dst to item 1 of argv
-    	if application "Keynote" is not running then
+    	set keyFile to item 2 of argv
+    	set wasRunning to true
+    	try
+    		set wasRunning to (application "Keynote" is running)
+    	end try
+    	if not wasRunning then
     		do shell script "open -g -a Keynote"
     	end if
-    	-- 起動直後はイベントを受け取れないので、応答するまで待つ
-    	repeat 150 times
+    	-- 起動直後はイベントを受け取れないので、応答するまで待つ。止まっていた
+    	-- Keynote の初回起動は時間がかかり、待ちきれずに次へ進むと -600（アプリ
+    	-- ケーションは実行されていません）で落ちるため、長めに待ち、途中でもう
+    	-- 一度起動を促す。
+    	set ready to false
+    	repeat with i from 1 to 300
     		try
     			tell application "Keynote" to count documents
+    			set ready to true
     			exit repeat
     		on error
+    			if i is 50 then
+    				try
+    					do shell script "open -g -a Keynote"
+    				end try
+    			end if
     			delay 0.2
     		end try
     	end repeat
+    	if not ready then error "Keynote を起動できませんでした" number -600
+    	-- 止まっていた Keynote は起動時に空の書類を作る。放っておくと自動保存されて
+    	-- 溜まるうえ、前面を取られてペーストの行き先が狂う。未保存のもの（＝今できた
+    	-- もの）だけ閉じる。復元された書類は保存済みなので触らない。
+    	if not wasRunning then my closeUnsaved()
     	tell application "Keynote"
     		activate
     		set doc to make new document
@@ -272,50 +292,141 @@ enum Keynote {
     			set title showing to false
     			set body showing to false
     		end tell
+    		-- 保存先を先に決めておかないと、閉じるときに iCloud の Keynote フォルダへ
+    		-- 自動保存されてしまい、次の起動で復元されてまた増える
+    		try
+    			save doc in POSIX file keyFile
+    		end try
     	end tell
-    	delay 0.8
-    	-- キー操作（⌘V）は送信そのものが拒まれることがあるので、まずメニュー項目を押す
-    	tell application "System Events" to tell process "Keynote"
-    		set pasted to false
-    		repeat with nm in {"ペースト", "Paste"}
-    			try
-    				click menu item nm of menu 1 of (first menu bar item of menu bar 1 whose name is in {"編集", "Edit"})
-    				set pasted to true
-    				exit repeat
-    			end try
-    		end repeat
-    		if not pasted then keystroke "v" using command down
-    	end tell
-    	set n to 0
+    	-- ペーストは前面の書類に入る。固定の待ち時間だと冷えた Keynote に間に合わず、
+    	-- 開いていた別の書類に貼られてしまうので、作った書類が前に出るまで待つ。
     	repeat 50 times
+    		set isReady to false
+    		try
+    			tell application "System Events" to set isReady to (frontmost of process "Keynote")
+    			if isReady then
+    				tell application "Keynote"
+    					set isReady to ((id of front document) is (id of doc))
+    				end tell
+    			end if
+    		end try
+    		if isReady then exit repeat
+    		try
+    			tell application "Keynote" to activate
+    		end try
     		delay 0.2
-    		tell application "Keynote" to set n to count of (every iWork item of slide 1 of front document)
-    		if n > 0 then exit repeat
     	end repeat
-    	tell application "Keynote"
-    		set doc to front document
-    		if n is 0 then
-    			close doc saving no
-    			error "クリップボードの内容を Keynote に貼り付けられませんでした"
+    	-- placeholder を隠しきる前だと要素が残って見えるので、貼る前の数を基準にする
+    	set baseCount to my itemCount(doc)
+    	-- 起動直後の Keynote は窓が整う前に送ったペーストを取りこぼす。貼り付いたかは
+    	-- 要素数で分かるので、増えなければ前面に出し直して送り直す。
+    	set n to baseCount
+    	set clicked to false
+    	repeat 3 times
+    		try
+    			tell application "Keynote" to activate
+    		end try
+    		delay 0.5
+    		-- キー操作（⌘V）は送信そのものが拒まれることがあるので、まずメニュー項目を押す
+    		set startedAt to (current date)
+    		tell application "System Events" to tell process "Keynote"
+    			repeat with nm in {"ペースト", "Paste"}
+    				try
+    					click menu item nm of menu 1 of (first menu bar item of menu bar 1 whose name is in {"編集", "Edit"})
+    					set clicked to true
+    					exit repeat
+    				end try
+    			end repeat
+    		end tell
+    		-- メニュー操作が時間切れでエラーを返したときは、実際には貼り付いていることが
+    		-- ある。確かめずに ⌘V へ切り替えると二重に貼られて図が重なるので、長くかかって
+    		-- から失敗したときだけ「増えたか」を見てから切り替える。すぐ失敗したときは
+    		-- 押せていないので待たずに ⌘V を送る。
+    		if clicked or (((current date) - startedAt) ≥ 2) then
+    			set n to my waitForItems(doc, baseCount, 25)
     		end if
-    		export doc to POSIX file dst as PDF with properties {export style:IndividualSlides, all stages:false, skipped slides:false, PDF image quality:Best}
-    		close doc saving no
-    	end tell
-    	return n as string
+    		if n is baseCount and not clicked then
+    			tell application "System Events" to tell process "Keynote"
+    				keystroke "v" using command down
+    			end tell
+    			set n to my waitForItems(doc, baseCount, 25)
+    		end if
+    		if n > baseCount then exit repeat
+    	end repeat
+    	set failed to (n is baseCount)
+    	if not failed then
+    		tell application "Keynote"
+    			export doc to POSIX file dst as PDF with properties {export style:IndividualSlides, all stages:false, skipped slides:false, PDF image quality:Best}
+    		end tell
+    	end if
+    	-- 保存先は一時フォルダなので、閉じたあとは呼び出し側がまとめて片付ける
+    	try
+    		tell application "Keynote" to close doc saving no
+    	end try
+    	if failed then error "クリップボードの内容を Keynote に貼り付けられませんでした"
+    	return (n - baseCount) as string
     end run
+
+    -- 未保存の書類だけ閉じる（起動時に Keynote が勝手に作る空の書類の始末）。
+    -- 保存済みの書類は利用者のものかもしれないので触らない。
+    on closeUnsaved()
+    	try
+    		tell application "Keynote"
+    			set doomed to {}
+    			repeat with d in (every document)
+    				try
+    					get file of d
+    				on error
+    					set end of doomed to (id of d)
+    				end try
+    			end repeat
+    			repeat with theId in doomed
+    				try
+    					close (first document whose id is theId) saving no
+    				end try
+    			end repeat
+    		end tell
+    	end try
+    end closeUnsaved
+
+    -- 指定した書類のスライド1にある要素の数（数えられなければ 0）
+    on itemCount(doc)
+    	try
+    		tell application "Keynote" to return count of (every iWork item of slide 1 of doc)
+    	on error
+    		return 0
+    	end try
+    end itemCount
+
+    -- 要素が baseCount より増えるまで待ち、そのときの数を返す（0.2 秒 × tries）
+    on waitForItems(doc, baseCount, tries)
+    	set n to baseCount
+    	repeat tries times
+    		delay 0.2
+    		set n to my itemCount(doc)
+    		if n > baseCount then exit repeat
+    	end repeat
+    	return n
+    end waitForItems
     """
 
     /// クリップボードの Keynote オブジェクトを、一時書類に貼り直して PDF として取り出す
     static func vectorPDF() -> Outcome {
         // 未許可なら OS の案内を出す。許可済みの判定が古いこともあるので、ここでは止めない
         _ = ensureAccessibility()
-        let dst = FileManager.default.temporaryDirectory
-            .appendingPathComponent("clip2pdf-\(UUID().uuidString).pdf")
-        defer { try? FileManager.default.removeItem(at: dst) }
+        // 作業用の一時書類も一緒にここへ置く。Keynote は書類を閉じるときに保存先が
+        // 決まっていないと iCloud の Keynote フォルダへ勝手に保存してしまうので、
+        // 先に保存先をここに決めてしまい、終わったらフォルダごと捨てる。
+        let work = FileManager.default.temporaryDirectory
+            .appendingPathComponent("clip2pdf-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        let dst = work.appendingPathComponent("out.pdf")
+        let keyFile = work.appendingPathComponent("work.key")
+        defer { try? FileManager.default.removeItem(at: work) }
 
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        task.arguments = ["-", dst.path]
+        task.arguments = ["-", dst.path, keyFile.path]
         let input = Pipe(), errors = Pipe()
         task.standardInput = input
         task.standardError = errors
@@ -338,6 +449,10 @@ enum Keynote {
                 return .failed("Keynote を操作する許可が必要です"
                     + "（システム設定 > プライバシーとセキュリティ > オートメーション）")
             }
+            if msg.contains("-600") {
+                return .failed("Keynote を起動できませんでした"
+                    + "（先に Keynote を開いてから、もう一度ペーストしてください）")
+            }
             return .failed("Keynote 経由の取り出しに失敗しました: \(msg)")
         }
         return .ok(data)
@@ -354,7 +469,11 @@ enum KeynoteFile {
     on run argv
     \tset srcPath to item 1 of argv
     \tset dstPath to item 2 of argv
-    \tif application "Keynote" is not running then
+    \tset wasRunning to true
+    \ttry
+    \t\tset wasRunning to (application "Keynote" is running)
+    \tend try
+    \tif not wasRunning then
     \t\tdo shell script "open -g -a Keynote"
     \tend if
     \trepeat 150 times
@@ -365,6 +484,9 @@ enum KeynoteFile {
     \t\t\tdelay 0.2
     \t\tend try
     \tend repeat
+    \t-- 止まっていた Keynote は起動時に空の書類を作る。閉じるときに iCloud の
+    \t-- Keynote フォルダへ自動保存されて溜まるので、未保存のものだけ閉じる。
+    \tif not wasRunning then my closeUnsaved()
     \ttell application "Keynote"
     \t\tset theDoc to missing value
     \t\tset wasOpen to false
@@ -386,6 +508,28 @@ enum KeynoteFile {
     \tend tell
     \treturn "ok"
     end run
+
+    -- 未保存の書類だけ閉じる（起動時に Keynote が勝手に作る空の書類の始末）。
+    -- 保存済みの書類は利用者のものかもしれないので触らない。
+    on closeUnsaved()
+    \ttry
+    \t\ttell application "Keynote"
+    \t\t\tset doomed to {}
+    \t\t\trepeat with d in (every document)
+    \t\t\t\ttry
+    \t\t\t\t\tget file of d
+    \t\t\t\ton error
+    \t\t\t\t\tset end of doomed to (id of d)
+    \t\t\t\tend try
+    \t\t\tend repeat
+    \t\t\trepeat with theId in doomed
+    \t\t\t\ttry
+    \t\t\t\t\tclose (first document whose id is theId) saving no
+    \t\t\t\tend try
+    \t\t\tend repeat
+    \t\tend tell
+    \tend try
+    end closeUnsaved
     """
 
     static func pdf(from url: URL) -> Outcome {
