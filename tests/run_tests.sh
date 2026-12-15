@@ -281,6 +281,24 @@ clip2pdf_suite() {
   check "--merge は1本にまとまる" test "$(pagecount "$W/conv-merge/fixture-01.pdf")" = 2
   fails "存在しないファイルは失敗する" "$BIN" --convert "$TMP/nope.pdf" "$W/conv"
 
+  echo "[clip2pdf] SVG の変換"
+  # SVG は NSImage で読めるが、画像として PDF に包むとラスタになる。
+  # ベクタのまま残っているか（＝専用の経路を通っているか）を見る。
+  mkdir -p "$W/svg" "$W/svgraw"
+  if "$BIN" --convert "$ROOT/tests/fixtures/sample.svg" "$W/svg" >/dev/null 2>&1; then
+    size_is "SVG が図の実寸まで縮む" "$W/svg/sample-01.pdf" 0 161.3 61.4 2
+    check "ベクタのまま（ラスタ化されていない）" is_vector "$W/svg/sample-01.pdf"
+    check "フォントが埋め込まれている" grep -qa "/BaseFont" "$W/svg/sample-01.pdf"
+  else
+    ng "SVG の変換に失敗した"
+  fi
+  "$BIN" --convert "$ROOT/tests/fixtures/sample.svg" "$W/svgraw" --no-trim >/dev/null 2>&1
+  size_is "--no-trim は SVG の指定寸法のまま" "$W/svgraw/sample-01.pdf" 0 200 100 0.5
+  fails "壊れた SVG は失敗する" "$BIN" --convert "$TMP/fixture.tex" "$W/svgng"
+  printf '%s' '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">' > "$W/bad.svg"
+  mkdir -p "$W/svgbad"
+  fails "閉じていない SVG は失敗する" "$BIN" --convert "$W/bad.svg" "$W/svgbad"
+
   echo "[clip2pdf] 背景の切り替え"
   "$BIN" --trim "$TMP/fixture.pdf" "$W/white.pdf" --background white 2>/dev/null
   size_is "白地にしても寸法は変わらない" "$W/white.pdf" 0 241.44 121.44 0.01

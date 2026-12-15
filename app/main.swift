@@ -169,6 +169,12 @@ func readSource(_ url: URL) -> Outcome {
     case "pdf":
         guard let d = try? Data(contentsOf: url) else { return .failed("読めません") }
         return .ok(d)
+    case "svg":
+        // 画像として読むとラスタになるので、SVG だけは専用にベクタのまま PDF にする
+        guard let d = SVG.pdfData(from: url) else {
+            return .failed("SVG を読めません（書式を確認してください）")
+        }
+        return .ok(d)
     default:
         guard let img = NSImage(contentsOf: url), let d = Clipboard.pdfData(from: img) else {
             return .failed("対応していない形式です")
@@ -219,6 +225,34 @@ enum Clipboard {
         let doc = PDFDocument()
         doc.insert(page, at: 0)
         return doc.dataRepresentation()
+    }
+}
+
+
+// ---------------------------------------------------------------- SVG
+
+// macOS は SVG を NSImage として読める。ただし PDFPage(image:) に渡すとラスタ化
+// されてしまうので、PDF コンテキストへ直接描いてベクタのまま残す。外部ライブラリは
+// 要らない。描画は静的で、スクリプトは動かず、外部参照（http など）も取りに行かない。
+enum SVG {
+    /// SVG を、その実寸ぶんの1ページの PDF にする（読めなければ nil）
+    static func pdfData(from url: URL) -> Data? {
+        guard let image = NSImage(contentsOf: url) else { return nil }
+        // width/height が無ければ viewBox、mm 指定なら pt に換算した寸法が入る
+        let size = image.size
+        guard size.width > 0, size.height > 0 else { return nil }
+        var box = CGRect(origin: .zero, size: size)
+        let data = NSMutableData()
+        guard let consumer = CGDataConsumer(data: data as CFMutableData),
+              let ctx = CGContext(consumer: consumer, mediaBox: &box, nil) else { return nil }
+        ctx.beginPDFPage(nil)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: false)
+        image.draw(in: box)
+        NSGraphicsContext.restoreGraphicsState()
+        ctx.endPDFPage()
+        ctx.closePDF()
+        return data.isEmpty ? nil : (data as Data)
     }
 }
 
@@ -951,7 +985,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
-        panel.allowedFileTypes = ["key", "pdf", "png", "jpg", "jpeg", "tiff", "heic"]
+        panel.allowedFileTypes = ["key", "pdf", "svg", "png", "jpg", "jpeg", "tiff", "heic"]
         if panel.runModal() == .OK { openFiles(panel.urls) }
     }
 
@@ -1210,7 +1244,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
 // GUI を出さずに動かすモード。CLI 版と結果を突き合わせるテストに使う。
 //   --trim <入力.pdf> <出力.pdf>   ファイルを切り抜く
-//   --convert <入力> <出力ディレクトリ>  .key / PDF / 画像をページごとに書き出す
+//   --convert <入力> <出力ディレクトリ>  .key / PDF / SVG / 画像をページごとに書き出す
 //   --clipboard <出力.pdf>         クリップボードの図を取り出して切り抜く
 // どちらも [--margin N] [--dpi N] [--tolerance N] [--no-trim]
 // [--background transparent|white] を受け付ける。
