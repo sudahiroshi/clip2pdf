@@ -1,7 +1,8 @@
 // clip2pdf — クリップボードの図を PDF として保存するアプリ。
 //
-// Keynote で図をコピーすると、クリップボードにベクタの PDF（com.adobe.pdf）が載る。
-// このアプリに切り替えて ⌘V すると、それを取り出して余白を落とし、PDF として保存する。
+// Keynote の図や Numbers のグラフをコピーしてこのアプリで ⌘V すると、それを取り出して
+// 余白を落とし、PDF として保存する。どちらも iWork の独自型でしか載らない（PDF は載らない）
+// ので、ベクタで欲しいときは Keynote に貼り戻して書き出す。詳しくは Keynote enum を参照。
 //
 // 切り抜きは Quartz でページをラスタ化して「内容のある範囲」を求め、PDFKit で
 // ページ矩形（MediaBox/CropBox）を付け替える方式。中身は再描画しないのでベクタのまま。
@@ -227,6 +228,9 @@ enum Clipboard {
 // Keynote はクリップボードに PDF を載せない（PNG/TIFF と iWork 独自形式だけ）。
 // そのため、ベクタで取り出すには一時書類に貼り戻して PDF へ書き出すしかない。
 // 貼り付けは ⌘V を送るほかなく、アクセシビリティの許可が要る。
+//
+// Numbers のグラフも同じ独自型（TSPNativeData ほか）で載り、Keynote に貼り戻しても
+// スタイルは保たれるので、この経路をそのまま使う。Numbers 専用の処理は要らない。
 /// 取り出しの結果。失敗時は画面に出す理由を持つ
 enum Outcome {
     case ok(Data)
@@ -238,6 +242,18 @@ enum Keynote {
 
     static func clipboardHasObjects() -> Bool {
         NSPasteboard.general.types?.contains(nativeType) ?? false
+    }
+
+    /// iWork オブジェクトをコピーしたアプリ名（判別できなければ nil）。
+    /// iWork は "…pasteboardState.applicationName-<アプリ名>" という空の型を目印に載せる。
+    /// Numbers のグラフも Keynote の図と同じ独自型で載るので、表示を出し分けるのに使う。
+    static func clipboardSourceApp() -> String? {
+        let prefix = "com.apple.iWork.pasteboardState.applicationName-"
+        for type in NSPasteboard.general.types ?? [] where type.rawValue.hasPrefix(prefix) {
+            let name = String(type.rawValue.dropFirst(prefix.count))
+            if !name.isEmpty { return name }
+        }
+        return nil
     }
 
     /// 貼り付けは ⌘V を送るしかないため、アクセシビリティの許可が要る。
@@ -259,10 +275,10 @@ enum Keynote {
     	if not wasRunning then
     		do shell script "open -g -a Keynote"
     	end if
-    	-- 起動直後はイベントを受け取れないので、応答するまで待つ。止まっていた
-    	-- Keynote の初回起動は時間がかかり、待ちきれずに次へ進むと -600（アプリ
-    	-- ケーションは実行されていません）で落ちるため、長めに待ち、途中でもう
-    	-- 一度起動を促す。
+    	-- 起動直後はイベントを受け取れないので、応答するまで待つ。Numbers からの
+    	-- コピーでは Keynote が止まっているのが普通で、冷えた状態からの初回起動は
+    	-- 時間がかかる。待ちきれずに次へ進むと -600（アプリケーションは実行されて
+    	-- いません）で落ちるため、長めに待ち、途中でもう一度起動を促す。
     	set ready to false
     	repeat with i from 1 to 300
     		try
@@ -728,7 +744,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let toleranceField = NSTextField(string: "8")
     private let prefixField = NSTextField(string: "fig")
     private let dirLabel = NSTextField(labelWithString: "")
-    private let statusLabel = NSTextField(labelWithString: "Keynote で図をコピーして、⌘V でペーストしてください")
+    private let statusLabel = NSTextField(labelWithString:
+        "Keynote の図や Numbers のグラフをコピーして、⌘V でペーストしてください")
     private let saveButton = NSButton(title: "保存", target: nil, action: nil)
     private let settingsButton = NSButton(title: "設定を開く", target: nil, action: nil)
     private let splitCheck = NSButton(checkboxWithTitle: "ページごとに別ファイル",
@@ -1004,12 +1021,17 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc private func paste() {
-        // Keynote はクリップボードに PDF を載せないので、ベクタが要るときは貼り戻して書き出す
+        // Keynote も Numbers もクリップボードに PDF を載せないので、
+        // ベクタが要るときは Keynote に貼り戻して書き出す
         guard Keynote.clipboardHasObjects(), extractControl.selectedSegment == 0 else {
             pasteFromClipboard()
             return
         }
-        status("Keynote 経由でベクタにしています…")
+        // Numbers のグラフも同じ独自型で載るので、どちらから来たかだけ表示に添える
+        let source = Keynote.clipboardSourceApp()
+        let note = (source == nil || source == "Keynote")
+            ? "Keynote 経由・ベクタ" : "\(source!) → Keynote 経由・ベクタ"
+        status("\(source.map { "\($0) の図を" } ?? "")Keynote 経由でベクタにしています…")
         saveButton.isEnabled = false
         DispatchQueue.global(qos: .userInitiated).async {
             let outcome = Keynote.vectorPDF()
@@ -1017,7 +1039,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 NSApp.activate(ignoringOtherApps: true)
                 switch outcome {
                 case .ok(let data):
-                    self.load(data, name: nil, dir: nil, note: "Keynote 経由・ベクタ", keynote: true)
+                    self.load(data, name: nil, dir: nil, note: note, keynote: true)
                     if self.autoSaveCheck.state == .on { self.saveCurrent() }
                 case .failed(let why):
                     self.pasteFromClipboard()
@@ -1029,7 +1051,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func pasteFromClipboard() {
         guard let (data, kind) = Clipboard.readPDF() else {
-            status("クリップボードに図がありません（Keynote で図を選んで ⌘C してください）", warn: true)
+            status("クリップボードに図がありません"
+                   + "（Keynote の図や Numbers のグラフを選んで ⌘C してください）", warn: true)
             return
         }
         load(data, name: nil, dir: nil, note: kind, keynote: false)
@@ -1163,7 +1186,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSWindowDelegate {
 //   --clipboard <出力.pdf>         クリップボードの図を取り出して切り抜く
 // どちらも [--margin N] [--dpi N] [--tolerance N] [--no-trim]
 // [--background transparent|white] を受け付ける。
-//   --clipboard に --keynote を足すと、Keynote に貼り戻してベクタで取り出す。
+//   --clipboard に --keynote を足すと、Keynote に貼り戻してベクタで取り出す
+//   （Keynote の図だけでなく、Numbers のグラフも同じ経路で取り出せる）。
 func runHeadless(_ args: [String]) -> Int32 {
     func err(_ msg: String) -> Int32 {
         FileHandle.standardError.write(Data((msg + "\n").utf8))
@@ -1227,9 +1251,11 @@ func runHeadless(_ args: [String]) -> Int32 {
     } else if let i = args.firstIndex(of: "--clipboard") {
         guard args.count > i + 1 else { return err("使い方: clip2pdf --clipboard <出力.pdf>") }
         if args.contains("--keynote") {
+            let from = Keynote.clipboardSourceApp().map { "\($0) → " } ?? ""
             switch Keynote.vectorPDF() {
             case .ok(let d):
-                FileHandle.standardError.write(Data("クリップボード: Keynote 経由・ベクタ\n".utf8))
+                FileHandle.standardError
+                    .write(Data("クリップボード: \(from)Keynote 経由・ベクタ\n".utf8))
                 source = d
             case .failed(let why):
                 return err(why)

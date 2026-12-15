@@ -289,6 +289,10 @@ clip2pdf_suite() {
 
   if [ "$WITH_CLIPBOARD" = 1 ]; then
     echo "[clip2pdf] クリップボード経由（クリップボードの中身を書き換えます）"
+    if [ ! -x "$ROOT/tests/setclip" ] || [ "$ROOT/tests/setclip.swift" -nt "$ROOT/tests/setclip" ]; then
+      swiftc -O "$ROOT/tests/setclip.swift" -o "$ROOT/tests/setclip" >/dev/null 2>&1 \
+        || ng "setclip のビルドに失敗した"
+    fi
     if "$ROOT/tests/setclip" "$TMP/fixture.pdf" >/dev/null 2>&1 \
        && "$BIN" --clipboard "$W/clip.pdf" 2>/dev/null; then
       size_is "クリップボードの図を切り抜いて保存できる" "$W/clip.pdf" 0 241.44 121.44 0.01
@@ -337,6 +341,33 @@ end tell' >/dev/null 2>&1
         # キー操作やメニュー操作の許可は環境差が大きいので、失敗は落とさずスキップ扱いにする
         skip "Keynote からのコピーを実行できませんでした（アクセシビリティの許可を確認してください）"
         osascript -e 'tell application "Finder" to activate' >/dev/null 2>&1
+      fi
+
+      # Numbers のグラフも Keynote の図と同じ iWork 独自型でクリップボードに載るので、
+      # 同じ貼り戻し経路で取り出せる。Numbers を操作せずに済むよう、コピー済みの
+      # クリップボードを丸ごと保存した fixture から復元して確かめる。
+      echo "[clip2pdf] Numbers のグラフを取り出す"
+      KEYDOCS="$HOME/Library/Mobile Documents/com~apple~Keynote/Documents"
+      strays() { ls -d "$KEYDOCS"/名称未設定*.key 2>/dev/null | wc -l | tr -d ' '; }
+      before_strays=$(strays)
+      if "$ROOT/tests/setclip" "$ROOT/tests/fixtures/numbers-chart.pbplist" >/dev/null 2>&1; then
+        ok "Numbers のグラフをクリップボードに復元できた"
+        if run_limited 120 "$BIN" --clipboard "$W/num-vector.pdf" --keynote; then
+          size_is "Numbers のグラフをベクタで取り出せる" "$W/num-vector.pdf" 0 605.3 275.0 2
+          check "画像化されていない" is_vector "$W/num-vector.pdf"
+        else
+          ng "Numbers のグラフをベクタで取り出せなかった"
+        fi
+        if "$BIN" --clipboard "$W/num-image.pdf" 2>/dev/null; then
+          size_is "画像としても取り出せる" "$W/num-image.pdf" 0 604.3 274.0 2
+          fails "画像経路は画像として入る" is_vector "$W/num-image.pdf"
+        else
+          ng "Numbers のグラフを画像として取り出せなかった"
+        fi
+        # 一時書類が iCloud の Keynote フォルダに残らないこと（残ると起動のたびに増える）
+        check "作業用の書類を iCloud に残さない" test "$before_strays" -eq "$(strays)"
+      else
+        skip "Numbers のグラフの fixture を復元できませんでした"
       fi
     fi
   fi
