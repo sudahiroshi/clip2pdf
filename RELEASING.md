@@ -22,8 +22,12 @@ Gatekeeper に止められません。未署名のまま配るなら一番トラ
 
 ```sh
 ./app/sign.sh                       # 署名 → 公証 → staple → app/build/clip2pdf.app.zip
-gh release create v1.0.0 app/build/clip2pdf.app.zip --title "clip2pdf v1.0.0" --notes "..."
+V=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" app/Info.plist)
+gh release create "v$V" app/build/clip2pdf.app.zip --title "clip2pdf v$V" --notes "..."
 ```
+
+タグは `app/Info.plist` の `CFBundleShortVersionString` に合わせます
+（先に上げ忘れると、配布物と名乗るバージョンが食い違います）。
 
 公証まで通っていれば、**受け取った人はダウンロードして開くだけ**です。警告も
 `xattr` での解除も要りません。確かめるには、ダウンロードと同じ印を付けて判定させます。
