@@ -146,3 +146,23 @@ AppleEvent の送信が既定で塞がれるため、`com.apple.security.automat
 - README の導入手順が clone からになっているか
 - `git status` が綺麗か（`app/build/` と `node_modules/` は `.gitignore` 済み）
 - 個人のパスや秘密が混ざっていないか：`git grep -n "/Users/"`
+- `app/Info.plist` の `CFBundleShortVersionString` を上げたか（タグと揃える）
+- `./tests/run_tests.sh` が通るか
+- **配布するバイナリの対応機種が落ちていないか**（下記）
+
+### 対応機種を確かめる
+
+```sh
+BIN=app/build/clip2pdf.app/Contents/MacOS/clip2pdf
+lipo -archs "$BIN"                      # → x86_64 arm64
+vtool -show-build "$BIN" | grep minos   # → 両スライスとも minos 13.0
+```
+
+**ここは必ず見てください。** `swiftc` は `-target` が無いとビルドした Mac の OS を
+配備ターゲットにするため、**ビルドした機械でしか起動しないアプリ**が出来上がります。
+`Info.plist` の `LSMinimumSystemVersion` は Launch Services 向けの申告で dyld は見ないので、
+そちらが 13.0 でも当てになりません。v1.1 は実際にこれで、arm64 専用・`minos 27.0` の
+バイナリを配ってしまいました（v1.1.1 で修正）。
+
+配備ターゲットは `app/build.sh` の `DEPLOY` です。変えたら `Info.plist` の
+`LSMinimumSystemVersion` と README の動作環境も合わせてください。
